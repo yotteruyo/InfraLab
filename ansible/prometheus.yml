@@ -1,0 +1,14 @@
+---
+- name: Prometheus 배포 및 자체 수집 검증
+  hosts: prometheus_servers
+  gather_facts: true
+  pre_tasks:
+    - name: 호스트 이름과 Docker 그룹 소속 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - "'docker_hosts' in group_names"
+
+  roles:
+    - role: prometheus
+      become: true

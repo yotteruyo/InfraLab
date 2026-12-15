@@ -1,0 +1,53 @@
+---
+- name: 로컬 Prometheus API에서 주기적인 HTTP 수집 검증
+  become: false
+  vars:
+    labels_http: >-
+      job="blackbox_http",service="linkding",node="{{
+      blackbox_target_host }}",instance="{{ blackbox_target_url }}"
+    # 자체 질의의 평가 시각은 Prometheus 서버 시계 기준이다.
+    started_at: "{{ prometheus_probe.json.data.result[0].value[0] | float }}"
+    probe_query: >-
+      (timestamp(probe_duration_seconds{ {{ labels_http }} }) > {{
+      started_at }})
+      and (up{ {{ labels_http }} } == 1)
+      and (probe_success{ {{ labels_http }} } == 1)
+      and (probe_http_status_code{ {{ labels_http }} } == 200)
+    query_url: "{{ prometheus_api }}/query?query={{ probe_query | urlencode }}"
+  module_defaults:
+    ansible.builtin.uri:
+      use_proxy: false
+      follow_redirects: none
+      status_code: 200
+      timeout: 5
+  block:
+    - name: 자체 질의 이후 첫 정상 표본 확인
+      ansible.builtin.uri:
+        url: "{{ query_url }}"
+      register: first_http
+      until: >-
+        (first_http.status | default(0)) == 200 and
+        (first_http.json.data.result | default([]) | length) == 1
+      retries: 15
+      delay: 2
+
+    - name: 같은 대상에서 더 최근에 수집한 정상 표본 확인
+      ansible.builtin.uri:
+        url: "{{ query_url }}"
+      register: next_http
+      until: >-
+        (next_http.status | default(0)) == 200 and
+        (next_http.json.data.result | default([]) | length) == 1 and
+        (next_http.json.data.result[0].value[1] | float) >
+        (first_http.json.data.result[0].value[1] | float)
+      retries: 15
+      delay: 2
+
+    - name: 검증된 대상과 관측된 표본 간격 출력
+      ansible.builtin.debug:
+        msg:
+          target: "{{ blackbox_target_url }}"
+          configured_interval: "{{ prometheus_scrape_interval }}"
+          observed_gap_seconds: >-
+            {{ ((next_http.json.data.result[0].value[1] | float) -
+                (first_http.json.data.result[0].value[1] | float)) | round(3) }}

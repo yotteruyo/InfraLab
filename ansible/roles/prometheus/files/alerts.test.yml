@@ -1,0 +1,71 @@
+---
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - name: Linkding fails, recovers, then briefly fails again
+    interval: 15s
+    input_series:
+      - series: "up{job=\"blackbox_http\",instance=\"test\",\
+          node=\"n4020\",service=\"linkding\"}"
+        values: '1x10'
+      - series: "probe_success{job=\"blackbox_http\",instance=\"test\",\
+          node=\"n4020\",service=\"linkding\"}"
+        values: '0 0 0 0 0 1 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: HttpProbeFailed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: HttpProbeFailed
+        exp_alerts:
+          - exp_labels:
+              job: blackbox_http
+              instance: test
+              node: n4020
+              service: linkding
+              severity: critical
+            exp_annotations:
+              summary: HTTP probe failed for linkding on n4020
+      - eval_time: 1m15s
+        alertname: HttpProbeFailed
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: HttpProbeFailed
+        exp_alerts: []
+
+  - name: Lost scrapes must not turn a previous probe failure into an HTTP alert
+    interval: 15s
+    input_series:
+      - series: 'up{job="node_exporter",instance="host",node="n4020"}'
+        values: '0x4'
+      - series: "up{job=\"blackbox_http\",instance=\"test\",\
+          node=\"n4020\",service=\"linkding\"}"
+        values: '0x4'
+      - series: "probe_success{job=\"blackbox_http\",instance=\"test\",\
+          node=\"n4020\",service=\"linkding\"}"
+        values: '0 _ _ _ _'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NodeExporterDown
+        exp_alerts:
+          - exp_labels:
+              job: node_exporter
+              instance: host
+              node: n4020
+              severity: warning
+            exp_annotations:
+              summary: Node metrics scrape failed on n4020
+      - eval_time: 1m
+        alertname: BlackboxScrapeFailed
+        exp_alerts:
+          - exp_labels:
+              job: blackbox_http
+              instance: test
+              node: n4020
+              service: linkding
+              severity: warning
+            exp_annotations:
+              summary: Blackbox scrape failed for linkding on n4020
+      - eval_time: 1m
+        alertname: HttpProbeFailed
+        exp_alerts: []

@@ -1,0 +1,24 @@
+---
+- name: 서비스 기동 전 Linkding 복원 데이터 검증
+  hosts: build
+  gather_facts: false
+  tasks:
+    - name: 6650H 단독 실검사만 허용
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all == ['6650h']
+
+    - name: 복원 볼륨의 DB 사본 두 개와 테스트 북마크 세 건 검사
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "-"]
+        stdin: >-
+          {{ lookup('ansible.builtin.file',
+          playbook_dir ~ '/../runbooks/verify-linkding-db.py') }}
+      register: verification
+      changed_when: false
+
+    - name: 검증 결과만 출력
+      ansible.builtin.debug:
+        var: verification.stdout_lines

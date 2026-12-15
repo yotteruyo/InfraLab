@@ -1,0 +1,28 @@
+---
+- name: 기존 모니터링 네트워크에 Alertmanager 배포
+  hosts: prometheus_servers
+  gather_facts: true
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/infralab/ntfy.json"
+  pre_tasks:
+    - name: 모니터링 호스트 이름과 Docker 그룹 소속 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - "'docker_hosts' in group_names"
+    - name: HTTPS 주소와 토픽, 기본 인증 정보 검증
+      ansible.builtin.assert:
+        that:
+          - ntfy_url is match('^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$')
+          - ntfy_topic is match('^[a-zA-Z0-9_-]{1,64}$')
+          - >-
+            ntfy_username is string and ntfy_username | length > 0
+            and ':' not in ntfy_username
+          - ntfy_password is string and ntfy_password | length > 0
+      no_log: true
+  roles:
+    - role: alertmanager
+      become: true
+
+- name: Alertmanager 준비 후 Prometheus 연동
+  ansible.builtin.import_playbook: prometheus.yml

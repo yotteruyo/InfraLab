@@ -1,0 +1,8 @@
+---
+prometheus_image: "prom/prometheus:v3.13.7"
+prometheus_port: 9090
+prometheus_scrape_interval: 15s
+alertmanager_image: "prom/alertmanager:v0.35.1"
+alertmanager_port: 9093
+alertmanager_network: infralab-prometheus_default
+prometheus_api: "http://127.0.0.1:{{ prometheus_port }}/api/v1"

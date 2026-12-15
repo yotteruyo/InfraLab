@@ -1,0 +1,69 @@
+---
+# 서비스 설정 단계까지 기다리지 않고 저장소 변경 전에 입력을 검사한다.
+- name: Docker 자동 시작 설정이 있고 참 또는 거짓으로 해석되는지 확인
+  ansible.builtin.validate_argument_spec:
+    argument_spec:
+      docker_enabled_on_boot:
+        type: bool
+        required: true
+
+- name: Docker APT 저장소와 서명 키 준비
+  vars:
+    docker_apt_key_path: /etc/apt/keyrings/docker.asc
+  block:
+    - name: APT 서명 키 디렉터리 준비
+      ansible.builtin.file:
+        path: "{{ docker_apt_key_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Docker APT 서명 키 다운로드
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: "{{ docker_apt_key_path }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Docker APT 저장소 설정
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/docker.sources
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          Types: deb
+          URIs: https://download.docker.com/linux/ubuntu
+          Suites: noble
+          Components: stable
+          Architectures: amd64
+          Signed-By: {{ docker_apt_key_path }}
+
+- name: Docker Engine과 Compose 설치
+  ansible.builtin.apt:
+    update_cache: true
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+
+- name: Docker 서비스 시작 및 부팅 시 자동 시작 여부 설정
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: "{{ docker_enabled_on_boot }}"
+    state: started
+
+- name: Docker 데몬 연결 확인
+  ansible.builtin.command: docker version
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Docker Compose 플러그인 확인
+  ansible.builtin.command: docker compose version
+  changed_when: false
+  when: not ansible_check_mode

@@ -1,0 +1,29 @@
+services:
+  grafana:
+    image: "{{ grafana_image }}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{ grafana_port }}:3000"
+    networks: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    secrets: [admin_password]
+    labels:
+      infralab.grafana.provisioning: "{{ provisioning_digest }}"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./datasources:/etc/grafana/provisioning/datasources:ro
+      - ./providers:/etc/grafana/provisioning/dashboards:ro
+      - ./dashboards:/etc/infralab/dashboards:ro
+
+networks:
+  monitoring:
+    external: true
+    name: "{{ grafana_prometheus_network }}"
+volumes:
+  grafana_data: {}
+secrets:
+  admin_password:
+    file: ./private/admin_password

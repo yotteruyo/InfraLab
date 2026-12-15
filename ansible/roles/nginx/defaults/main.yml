@@ -1,0 +1,3 @@
+---
+nginx_image: nginx:1.30.8-alpine
+nginx_deploy_dir: /srv/infralab/nginx

@@ -1,0 +1,186 @@
+---
+- name: Prometheus 배포 디렉터리 준비
+  ansible.builtin.file:
+    path: /srv/infralab/prometheus
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: 모의 경보 시험 데이터 설치
+  ansible.builtin.copy:
+    src: alerts.test.yml
+    dest: /srv/infralab/prometheus/alerts.test.yml
+    owner: root
+    group: root
+    mode: '0644'
+
+# Go 템플릿을 그대로 복사하고 현재 규칙을 교체하기 전에 시험한다.
+- name: 경보 규칙 시험 후 설치
+  ansible.builtin.copy:
+    src: alerts.yml
+    dest: /srv/infralab/prometheus/alerts.yml
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      docker run --rm --network none --user 0:0 --workdir /tmp
+      --entrypoint /bin/promtool -v %s:/tmp/alerts.yml:ro
+      -v /srv/infralab/prometheus/alerts.test.yml:/tmp/alerts.test.yml:ro
+      {{ prometheus_image }} test rules /tmp/alerts.test.yml
+  register: installed_alerts
+
+- name: 규칙에 변경이 없어도 설치된 시험 데이터로 재검증
+  ansible.builtin.command: >-
+    docker run --rm --network none --workdir /tmp --entrypoint /bin/promtool
+    -v /srv/infralab/prometheus/alerts.yml:/tmp/alerts.yml:ro
+    -v /srv/infralab/prometheus/alerts.test.yml:/tmp/alerts.test.yml:ro
+    {{ prometheus_image }} test rules /tmp/alerts.test.yml
+  changed_when: false
+  when: not ansible_check_mode and not installed_alerts.changed
+
+- name: 설치된 경보 규칙의 체크섬 수집
+  ansible.builtin.stat:
+    path: /srv/infralab/prometheus/alerts.yml
+    checksum_algorithm: sha256
+  register: prometheus_rules
+
+- name: 교체 전 Prometheus 설정 검증
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: /srv/infralab/prometheus/prometheus.yml
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      docker run --rm --network none --user 0:0
+      --entrypoint /bin/promtool -v %s:/tmp/prometheus.yml:ro
+      -v /srv/infralab/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      {{ prometheus_image }} check config /tmp/prometheus.yml
+
+- name: 설치된 설정의 체크섬 수집
+  ansible.builtin.stat:
+    path: /srv/infralab/prometheus/prometheus.yml
+    checksum_algorithm: sha256
+  register: prometheus_config
+
+- name: Compose 구성 검증 후 설치
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: /srv/infralab/prometheus/compose.yaml
+    owner: root
+    group: root
+    mode: '0644'
+    validate: docker compose -p infralab-prometheus -f %s config --quiet
+
+- name: Prometheus 서비스 적용
+  community.docker.docker_compose_v2:
+    project_src: /srv/infralab/prometheus
+    project_name: infralab-prometheus
+    state: present
+
+- name: 첫 자체 수집 성공 확인
+  ansible.builtin.uri:
+    url: "{{ prometheus_api }}/query?query={{ self_query | urlencode }}"
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  vars:
+    self_query: 'up{job="prometheus",instance="127.0.0.1:9090"} == 1'
+  become: false
+  register: prometheus_probe
+  until: >-
+    (prometheus_probe.status | default(0)) == 200 and
+    (prometheus_probe.json.data.result | default([]) | length) == 1
+  retries: 15
+  delay: 2
+  when: not ansible_check_mode
+
+# 수집 성공 여부와 실제 메모리 지표를 함께 확인한다.
+- name: 각 Node Exporter의 수집 성공과 메모리 지표 확인
+  ansible.builtin.uri:
+    url: "{{ prometheus_api }}/query?query={{ node_query | urlencode }}"
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  vars:
+    node_query: >-
+      node_memory_MemTotal_bytes{job="node_exporter",node="{{ item }}"}
+      and on(job,instance) (up{job="node_exporter"} == 1)
+  loop: "{{ groups.get('node_exporters', []) | sort }}"
+  become: false
+  register: node_probe
+  until: >-
+    (node_probe.status | default(0)) == 200 and
+    (node_probe.json.data.result | default([]) | length) == 1
+  retries: 15
+  delay: 2
+  when: not ansible_check_mode
+
+# 최초 네트워크 구성 시 --skip-tags blackbox_verify,alertmanager_verify 사용.
+- name: Alertmanager 대상 등록과 신규 수집 검증
+  become: false
+  when: not ansible_check_mode
+  tags: [alertmanager_verify]
+  module_defaults:
+    ansible.builtin.uri:
+      use_proxy: false
+      follow_redirects: none
+      timeout: 5
+  block:
+    - name: 활성 Alertmanager v2 전송 주소 확인
+      ansible.builtin.uri:
+        url: "{{ prometheus_api }}/alertmanagers"
+      register: am_discovery
+      until: >-
+        (am_discovery.status | default(0)) == 200 and
+        'http://alertmanager:9093/api/v2/alerts' in
+        (am_discovery.json.data.activeAlertmanagers | default([])
+        | map(attribute='url') | list)
+      retries: 15
+      delay: 2
+
+    - name: 자체 질의 이후의 Alertmanager 수집 성공 확인
+      ansible.builtin.uri:
+        url: "{{ prometheus_api }}/query?query={{ am_query | urlencode }}"
+      vars:
+        am_query: >-
+          (timestamp(up{job="alertmanager",instance="alertmanager:9093"}) >
+          {{ prometheus_probe.json.data.result[0].value[0] | float }})
+          and (up{job="alertmanager",instance="alertmanager:9093"} == 1)
+      register: am_scrape
+      until: >-
+        (am_scrape.status | default(0)) == 200 and
+        (am_scrape.json.data.result | default([]) | length) == 1
+      retries: 15
+      delay: 2
+
+- name: Linkding 검사 결과 두 건이 새로 저장됐는지 확인
+  ansible.builtin.include_tasks: verify_blackbox.yml
+  when: not ansible_check_mode and 'blackbox_exporters' in group_names
+  tags: [blackbox_verify]
+
+- name: 경보 이름과 평가 상태 및 비활성 여부 검증
+  ansible.builtin.uri:
+    url: "{{ prometheus_api }}/rules?type=alert"
+    use_proxy: false
+    follow_redirects: none
+    timeout: 5
+  become: false
+  register: alert_response
+  vars:
+    loaded_rules: >-
+      {{ alert_response.json.data.groups | default([])
+         | selectattr('name', 'equalto', 'infralab')
+         | map(attribute='rules') | flatten }}
+  until: >-
+    (alert_response.status | default(0)) == 200 and
+    (loaded_rules | map(attribute='name') | sort) ==
+      ['BlackboxScrapeFailed', 'HttpProbeFailed', 'NodeExporterDown'] and
+    (loaded_rules | selectattr('health', 'equalto', 'ok')
+                  | selectattr('state', 'equalto', 'inactive')
+                  | list | length) == 3
+  retries: 15
+  delay: 2
+  when: not ansible_check_mode
+  tags: [blackbox_verify]

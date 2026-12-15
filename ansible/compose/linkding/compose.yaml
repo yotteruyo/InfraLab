@@ -1,0 +1,19 @@
+---
+name: infralab-linkding
+
+services:
+  linkding:
+    image: ghcr.io/sissbruecker/linkding:1.47.0
+    restart: unless-stopped
+    environment:
+      LD_CONTEXT_PATH: "linkding/"
+    volumes:
+      - linkding_data:/etc/linkding/data
+
+volumes:
+  linkding_data:
+
+networks:
+  default:
+    external: true
+    name: infralab-nginx_default

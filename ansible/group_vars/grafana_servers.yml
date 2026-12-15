@@ -1,0 +1,5 @@
+---
+grafana_image: "grafana/grafana:13.4.0"
+grafana_port: 3000
+# Prometheus 프로젝트가 만든 기존 네트워크에 연결한다.
+grafana_prometheus_network: infralab-prometheus_default

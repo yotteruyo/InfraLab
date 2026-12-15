@@ -1,0 +1,48 @@
+---
+name: infralab-restore
+
+services:
+  linkding:
+    image: ghcr.io/sissbruecker/linkding:1.47.0
+    pull_policy: never
+    restart: "no"
+    environment:
+      LD_CONTEXT_PATH: "linkding/"
+      LD_SUPERVISOR_MANAGED: "False"
+      LD_DISABLE_BACKGROUND_TASKS: "True"
+    volumes:
+      - type: volume
+        source: linkding_data
+        target: /etc/linkding/data
+        volume:
+          nocopy: true
+    networks: [backend]
+
+  nginx:
+    image: nginx:1.30.8-alpine
+    pull_policy: never
+    restart: "no"
+    depends_on:
+      linkding:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:80"
+    volumes:
+      - ./default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      frontend:
+        gw_priority: 1
+      backend: {}
+
+volumes:
+  linkding_data:
+    external: true
+    name: infralab-restore_linkding_data
+
+networks:
+  frontend: {}
+  backend:
+    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

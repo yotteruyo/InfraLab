@@ -1,0 +1,27 @@
+services:
+  alertmanager:
+    image: "{{ alertmanager_image }}"
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{ alertmanager_port }}:9093"
+    networks: [monitoring]
+    volumes:
+      - ./config:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager
+    labels:
+      infralab.alertmanager.config-sha256: "{{ alertmanager_config.stat.checksum }}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  monitoring:
+    external: true
+    name: "{{ alertmanager_network }}"
+
+volumes:
+  alertmanager_data: {}

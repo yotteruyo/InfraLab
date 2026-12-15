@@ -1,0 +1,15 @@
+---
+- name: Blackbox Exporter 배포 및 Linkding 상태 경로 검증
+  hosts: blackbox_exporters
+  gather_facts: true
+  pre_tasks:
+    - name: 모니터링 호스트와 운영 대상의 그룹 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - "'docker_hosts' in group_names"
+          - "'prometheus_servers' in group_names"
+          - "blackbox_target_host in groups['production']"
+  roles:
+    - role: blackbox_exporter
+      become: true

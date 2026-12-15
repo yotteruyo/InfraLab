@@ -1,0 +1,106 @@
+---
+# 기동 전용. 기존 볼륨에 컨테이너가 연결된 상태에서는 검증 단계에서 중단한다.
+- name: 기동 전에 복원 데이터 검증
+  ansible.builtin.import_playbook: linkding-verify.yml
+
+- name: 6650H에 격리된 Linkding과 Nginx 최초 기동
+  hosts: build
+  gather_facts: false
+  become: true
+  vars:
+    restore_dir: /srv/infralab/restore
+    linkding_id: >-
+      sha256:e35cb50e0581178f245125ffaa909c565416c94c9f22ace305a7d234a4345522
+
+  tasks:
+    - name: 실제 호스트와 기존 프로젝트, 네트워크, 포트 충돌 검사
+      ansible.builtin.command:
+        expand_argument_vars: false
+        argv:
+          - /bin/sh
+          - -c
+          - |
+              set -eu
+              test "$(hostname -s)" = infra-build-01
+              containers=$(docker ps -aq \
+                --filter \
+                label=com.docker.compose.project=infralab-restore)
+              networks=$(docker network ls -q \
+                --filter 'name=^infralab-restore_(frontend|backend)$')
+              listeners=$(ss -H -ltn 'sport = :18080')
+              test -z "$containers$networks$listeners" || {
+                echo "Restore project, network or port 18080 already in use" >&2
+                exit 1
+              }
+      changed_when: false
+
+    - name: 로컬 Linkding 태그가 백업 당시 이미지 ID와 일치하는지 확인
+      ansible.builtin.command: >-
+        docker image inspect ghcr.io/sissbruecker/linkding:1.47.0
+      register: image_info
+      failed_when: >-
+        image_info.rc != 0 or
+        (image_info.stdout | from_json | first).Id != linkding_id
+      changed_when: false
+      no_log: true
+
+    - name: 복원 전용 디렉터리 신규 생성
+      changed_when: true
+      ansible.builtin.command: mkdir -m 0700 -- {{ restore_dir }}
+
+    - name: 복원용 Compose와 Nginx 설정 복사
+      ansible.builtin.copy:
+        src: "compose/restore/{{ item }}"
+        dest: "{{ restore_dir }}/{{ item }}"
+        mode: '0644'
+      loop: [compose.yaml, default.conf]
+
+    - name: Compose 구문 검사
+      ansible.builtin.command:
+        cmd: docker compose -f compose.yaml config --quiet
+        chdir: "{{ restore_dir }}"
+      changed_when: false
+
+    - name: Nginx 이미지가 없으면 받고 외부 통신 없는 임시 컨테이너로 설정 검사
+      changed_when: true
+      ansible.builtin.command: >-
+        docker run --rm --pull=missing --network none --entrypoint nginx
+        -v {{ restore_dir }}/default.conf:/etc/nginx/conf.d/default.conf:ro
+        nginx:1.30.8-alpine -t
+
+    - name: 복원본의 기존 비밀키가 www-data 소유인지 확인하고 읽기 권한 제한
+      changed_when: true
+      ansible.builtin.command: >-
+        docker run --rm --pull=never --network none --read-only --no-healthcheck
+        --user 33:33 --entrypoint /bin/sh
+        --mount
+        type=volume,src=infralab-restore_linkding_data,dst=/restore,volume-nocopy
+        {{ linkding_id }} -ec 'cd /restore
+        && test -f secretkey.txt && test ! -L secretkey.txt
+        && test -s secretkey.txt
+        && test "$(stat -c %u:%g secretkey.txt)" = 33:33
+        && chmod 600 secretkey.txt && test -r secretkey.txt'
+
+    - name: Linkding 정상 상태를 기다린 뒤 Nginx 기동
+      changed_when: true
+      ansible.builtin.command:
+        cmd: >-
+          docker compose -f compose.yaml up -d --pull never
+          --wait --wait-timeout 120
+        chdir: "{{ restore_dir }}"
+
+    - name: 6650H 루프백에서 Nginx를 거친 Linkding 응답 확인
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/linkding/health
+        use_proxy: false
+        follow_redirects: none
+        status_code: 200
+        timeout: 4
+      register: health
+      until: health.status | default(0) == 200
+      retries: 5
+      delay: 2
+
+    - name: 복원 서비스의 로컬 응답 결과 출력
+      ansible.builtin.debug:
+        msg: "RESTORE_SERVICE_OK HTTP={{ health.status }}"

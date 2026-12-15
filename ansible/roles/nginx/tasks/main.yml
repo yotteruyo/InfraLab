@@ -1,0 +1,56 @@
+---
+- name: Nginx 배포 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ nginx_deploy_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: 렌더링한 Nginx 설정의 문법 검사 후 설치
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/compose/nginx/default.conf.j2"
+    dest: "{{ nginx_deploy_dir }}/default.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      docker run --rm --network none --entrypoint nginx
+      -v %s:/etc/nginx/conf.d/default.conf:ro {{ nginx_image }} -t
+
+# 배포가 중단돼도 다음 실행에서 실제 파일의 해시를 Compose 라벨에 반영한다.
+- name: 설치된 Nginx 설정의 SHA-256 체크섬 수집
+  ansible.builtin.stat:
+    path: "{{ nginx_deploy_dir }}/default.conf"
+    checksum_algorithm: sha256
+  register: nginx_config
+  when: not ansible_check_mode
+
+- name: 렌더링한 Compose 구성 검증 후 설치
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/compose/nginx/compose.yaml.j2"
+    dest: "{{ nginx_deploy_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: 'docker compose -p infralab-nginx -f %s config --quiet'
+  when: not ansible_check_mode
+
+- name: Nginx Compose 프로젝트 실행
+  community.docker.docker_compose_v2:
+    project_src: "{{ nginx_deploy_dir }}"
+    project_name: infralab-nginx
+    state: present
+  when: not ansible_check_mode
+
+- name: 로컬 사용자 포트에서 Nginx 기본 페이지 응답 확인
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8080/
+    status_code: 200
+    use_proxy: false
+    follow_redirects: none
+  register: nginx_http
+  until: nginx_http.status | default(0) == 200
+  retries: 5
+  delay: 2
+  when: not ansible_check_mode

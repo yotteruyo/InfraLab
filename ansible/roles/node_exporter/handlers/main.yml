@@ -1,0 +1,8 @@
+---
+- name: 서비스 유닛 다시 읽기 및 Node Exporter 재시작
+  listen: Restart InfraLab Node Exporter
+  ansible.builtin.systemd_service:
+    name: infralab-node-exporter.service
+    daemon_reload: true
+    state: restarted
+  when: not ansible_check_mode

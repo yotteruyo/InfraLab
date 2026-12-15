@@ -1,0 +1,63 @@
+---
+- name: 비로그인 서비스 계정 생성
+  ansible.builtin.user:
+    name: infralab_exporter
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: 버전별 설치 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ node_exporter_deploy_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# 압축을 풀기 전에 무결성을 확인하고 버전별 경로를 분리한다.
+- name: 고정 버전의 Linux amd64 실행 파일 설치
+  vars:
+    release_base: https://github.com/prometheus/node_exporter/releases/download
+    release: "node_exporter-{{ node_exporter_version }}.linux-amd64"
+    archive: "{{ node_exporter_deploy_dir }}/{{ release }}.tar.gz"
+  block:
+    - name: 배포 압축 파일 다운로드 및 SHA-256 검증
+      ansible.builtin.get_url:
+        url: >-
+          {{ release_base }}/v{{ node_exporter_version }}/{{ release }}.tar.gz
+        dest: "{{ archive }}"
+        checksum: "sha256:{{ node_exporter_sha256 }}"
+        mode: '0644'
+
+    - name: 수집기 실행 파일만 추출
+      ansible.builtin.unarchive:
+        src: "{{ archive }}"
+        dest: "{{ node_exporter_deploy_dir }}"
+        remote_src: true
+        include:
+          - "{{ release }}/node_exporter"
+        owner: root
+        group: root
+        mode: '0755'
+      notify: Restart InfraLab Node Exporter
+      when: not ansible_check_mode
+
+- name: 수집기 systemd 서비스 유닛 설치
+  ansible.builtin.template:
+    src: infralab-node-exporter.service.j2
+    dest: /etc/systemd/system/infralab-node-exporter.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart InfraLab Node Exporter
+
+# 실행 상태를 확인하기 전에 변경된 유닛을 먼저 읽는다.
+- name: 대기 중인 수집기 변경 사항 즉시 반영
+  ansible.builtin.meta: flush_handlers
+
+- name: 부팅 시 자동 시작 설정 및 중지된 서비스 기동
+  ansible.builtin.systemd_service:
+    name: infralab-node-exporter.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode

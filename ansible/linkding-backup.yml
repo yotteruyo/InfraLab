@@ -1,0 +1,198 @@
+---
+- name: 백업 경로 검증 및 승인 시 서비스 중지 백업
+  hosts: n4020
+  gather_facts: false
+  vars:
+    identity: >-
+      {{ lookup('ansible.builtin.env',
+      'HOME') }}/.config/infralab/linkding-backup/identity.agekey
+    baseline_image: >-
+      sha256:e35cb50e0581178f245125ffaa909c565416c94c9f22ace305a7d234a4345522
+    vault_dir: /srv/infralab/backups/linkding
+  tasks:
+    - name: 인벤토리와 실행 모드 및 중지 승인 확인
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - "'n150' in groups['management']"
+          - (backup_mode | default('probe')) in ['probe', 'cold']
+          - >-
+            (backup_mode | default('probe')) != 'cold' or
+            (confirm_stop | default('')) == 'STOP_LINKDING'
+
+    - name: 변경 전 실제 호스트 이름 확인
+      ansible.builtin.command: hostname -s
+      delegate_to: "{{ item.node }}"
+      loop:
+        - {node: n4020, expected: infra-prod-01}
+        - {node: n150, expected: infra-mgmt-01}
+      register: identity_check
+      failed_when: >-
+        identity_check.rc != 0 or
+        identity_check.stdout != item.expected
+      changed_when: false
+
+    - name: WSL에서 공개 수신자만 추출
+      ansible.builtin.command:
+        argv: [age-keygen, -y, "{{ identity }}"]
+      delegate_to: localhost
+      register: recipient
+      changed_when: false
+
+    # 같은 원문을 구문 검사, probe, cold에 사용한다. 서버에 스크립트를 설치하지 않는다.
+    - name: 제어 노드에서 백업 스크립트 한 번 읽기
+      ansible.builtin.set_fact:
+        backup_body: >-
+          {{ lookup('ansible.builtin.file',
+          playbook_dir ~ '/../runbooks/linkding-backup.sh') }}
+      no_log: true
+
+    - name: N4020에서 Bash 구문 검사
+      ansible.builtin.command:
+        argv: [/bin/bash, -n, -s]
+        stdin: "{{ backup_body }}"
+      changed_when: false
+
+    - name: 서비스 상태 확인 및 시험 메시지 암호화
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - -s
+          - --
+          - probe
+          - "{{ recipient.stdout }}"
+          - "{{ baseline_image }}"
+        stdin: "{{ backup_body }}"
+      register: probe
+      changed_when: false
+
+    - name: WSL에서 운영 호스트의 시험 암호문 복호화 확인
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv: [age, -d, -i, "{{ identity }}"]
+        stdin: "{{ probe.stdout }}"
+      register: decoded
+      failed_when: decoded.rc != 0 or decoded.stdout != 'infralab-n4020-probe'
+      changed_when: false
+
+    - name: 백업 사전 검사 성공 출력
+      ansible.builtin.debug:
+        msg: BACKUP_PREFLIGHT_OK
+
+    - name: 중지 승인이 있을 때만 백업
+      when:
+        - (backup_mode | default('probe')) == 'cold'
+        - (confirm_stop | default('')) == 'STOP_LINKDING'
+      vars:
+        stored_path: "{{ vault_dir }}/{{ source.stat.checksum }}.tar.age"
+      block:
+        - name: N150에 비공개 백업 디렉터리 준비
+          delegate_to: n150
+          become: true
+          ansible.builtin.file:
+            path: "{{ vault_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: N4020에서 Linkding 중지 후 보관 파일 생성 및 서비스 복구
+          become: true
+          ansible.builtin.command:
+            argv:
+              - /bin/bash
+              - -s
+              - --
+              - cold
+              - "{{ recipient.stdout }}"
+              - "{{ baseline_image }}"
+              - "{{ confirm_stop }}"
+            stdin: "{{ backup_body }}"
+          register: archive
+          changed_when: true
+
+        - name: 완성된 파일의 경로 확인
+          ansible.builtin.assert:
+            that:
+              - >-
+                archive.stdout is
+                match('^/var/backups/linkding-[a-zA-Z0-9]{8}/data[.]tar[.]age$')
+
+        - name: 암호문 크기와 SHA-256 수집
+          become: true
+          ansible.builtin.stat:
+            path: "{{ archive.stdout }}"
+            checksum_algorithm: sha256
+          register: source
+
+        - name: 전송 전 원본 파일 권한과 해시 형식 검증
+          ansible.builtin.assert:
+            that:
+              - source.stat.exists
+              - source.stat.isreg
+              - source.stat.uid == 0
+              - source.stat.mode == '0600'
+              - source.stat.size > 0
+              - source.stat.checksum is match('^[0-9a-f]{64}$')
+
+        - name: WSL에 전용 임시 디렉터리 생성
+          delegate_to: localhost
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: infralab-linkding-
+          register: staging
+
+        - name: WSL로 암호문 가져오기
+          become: true
+          ansible.builtin.fetch:
+            src: "{{ archive.stdout }}"
+            dest: "{{ staging.path }}/data.tar.age"
+            flat: true
+
+        - name: N150에 해시 이름으로 암호문 저장
+          delegate_to: n150
+          become: true
+          ansible.builtin.copy:
+            src: "{{ staging.path }}/data.tar.age"
+            dest: "{{ stored_path }}"
+            force: false
+            owner: root
+            group: root
+            mode: '0600'
+
+        - name: N150에 저장된 파일의 SHA-256 수집
+          delegate_to: n150
+          become: true
+          ansible.builtin.stat:
+            path: "{{ stored_path }}"
+            checksum_algorithm: sha256
+          register: target
+
+        - name: N150의 암호문 권한과 원본 일치 확인
+          ansible.builtin.assert:
+            that:
+              - target.stat.exists
+              - target.stat.isreg
+              - target.stat.uid == 0
+              - target.stat.mode == '0600'
+              - target.stat.size == source.stat.size
+              - target.stat.checksum == source.stat.checksum
+
+        - name: 전송 검증 결과 출력
+          ansible.builtin.debug:
+            msg:
+              result: BACKUP_TRANSFER_OK
+              timeline: "{{ archive.stderr_lines }}"
+              image: "{{ baseline_image }}"
+              bytes: "{{ source.stat.size }}"
+              sha256: "{{ source.stat.checksum }}"
+              original: "{{ archive.stdout }}"
+              stored: "{{ stored_path }}"
+      always:
+        - name: WSL의 이번 임시 암호문 디렉터리만 정리
+          delegate_to: localhost
+          ansible.builtin.file:
+            path: "{{ staging.path }}"
+            state: absent
+          when: staging is defined and staging.path is defined

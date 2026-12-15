@@ -1,0 +1,17 @@
+services:
+  prometheus:
+    image: "{{ prometheus_image }}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{ prometheus_port }}:9090"
+    labels:
+      # A config change must also be detected after an interrupted deployment.
+      infralab.prometheus.config-sha256: "{{ prometheus_config.stat.checksum }}"
+      infralab.prometheus.rules-sha256: "{{ prometheus_rules.stat.checksum }}"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+
+volumes:
+  prometheus_data: {}

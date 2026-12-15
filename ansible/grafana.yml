@@ -1,0 +1,15 @@
+---
+- name: Grafana 배포 및 Prometheus 연결 검증
+  hosts: grafana_servers
+  gather_facts: true
+  pre_tasks:
+    - name: 호스트 이름과 Docker 및 Prometheus 소속, 수집 대상 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - "'docker_hosts' in group_names"
+          - "'prometheus_servers' in group_names"
+          - groups.get('node_exporters', []) | length > 0
+  roles:
+    - role: grafana
+      become: true

@@ -1,0 +1,33 @@
+---
+- name: Linkding 배포 및 상태 검증
+  hosts: n4020
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Linkding 배포 디렉터리 준비
+      ansible.builtin.file:
+        path: "{{ linkding_deploy_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Linkding Compose 구성 검증 후 복사
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/compose/linkding/compose.yaml"
+        dest: "{{ linkding_deploy_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: '0644'
+        validate: 'docker compose -f %s config --quiet'
+
+    - name: Linkding Compose 프로젝트 실행
+      community.docker.docker_compose_v2:
+        project_src: "{{ linkding_deploy_dir }}"
+        project_name: infralab-linkding
+        state: present
+
+    - name: 두 Nginx 경로에서 Linkding 상태 검증
+      ansible.builtin.include_tasks: roles/nginx/tasks/verify_health.yml
+      when: not ansible_check_mode

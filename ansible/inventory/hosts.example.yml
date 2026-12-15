@@ -1,0 +1,45 @@
+---
+all:
+  vars:
+    ansible_user: infraadmin
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_host_key_checking: true
+  children:
+    production:
+      hosts:
+        n4020:
+          hostname: infra-prod-01
+          ansible_host: 192.0.2.10
+          wired_mac: "02:00:00:00:00:10"
+    management:
+      hosts:
+        n150:
+          hostname: infra-mgmt-01
+          ansible_host: 192.0.2.20
+          wired_mac: "02:00:00:00:00:20"
+    build:
+      hosts:
+        6650h:
+          hostname: infra-build-01
+          ansible_host: 192.0.2.30
+          wired_mac: "02:00:00:00:00:30"
+    staging:
+      children:
+        build: {}
+    docker_hosts:
+      hosts:
+        n4020: {}
+        n150: {}
+        6650h: {}
+    prometheus_servers:
+      hosts:
+        n150: {}
+    node_exporters:
+      hosts:
+        n4020: {}
+    grafana_servers:
+      hosts:
+        n150: {}
+    blackbox_exporters:
+      hosts:
+        n150: {}

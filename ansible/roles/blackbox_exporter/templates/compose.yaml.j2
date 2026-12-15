@@ -1,0 +1,20 @@
+services:
+  blackbox-exporter:
+    image: "{{ blackbox_image }}"
+    command: ["--config.file=/etc/blackbox_exporter/config.yml"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{ blackbox_port }}:9115"
+    networks: [monitoring]
+    volumes:
+      - ./blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    labels:
+      infralab.blackbox.config-sha256: "{{ blackbox_config.stat.checksum }}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+
+networks:
+  monitoring:
+    external: true
+    name: "{{ blackbox_network }}"

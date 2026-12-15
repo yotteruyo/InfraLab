@@ -1,0 +1,9 @@
+---
+blackbox_image: "prom/blackbox-exporter:v0.30.0"
+blackbox_port: 9115
+blackbox_network: infralab-prometheus_default
+blackbox_target_host: n4020
+blackbox_target_url: >-
+  http://{{ hostvars[blackbox_target_host].ansible_host
+  }}:8081/linkding/health
+blackbox_deploy_dir: /srv/infralab/blackbox

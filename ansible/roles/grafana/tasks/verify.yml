@@ -1,0 +1,55 @@
+---
+- name: Grafana 데이터베이스 준비 상태 확인
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+    use_proxy: false
+    follow_redirects: none
+  become: false
+  register: grafana_health
+  until: (grafana_health.json.database | default('')) == 'ok'
+  retries: 30
+  delay: 2
+
+- name: API 확인용 초기 인증 파일 읽기
+  ansible.builtin.slurp:
+    src: /srv/infralab/grafana/private/admin_password
+  register: grafana_credential
+  no_log: true
+
+- name: 인증된 요청으로 대시보드와 지표 검증
+  module_defaults:
+    ansible.builtin.uri:
+      url_username: admin
+      url_password: "{{ grafana_credential.content | b64decode | trim }}"
+      force_basic_auth: true
+      use_proxy: false
+      follow_redirects: none
+  become: false
+  no_log: true
+  vars:
+    dashboard_api: /apis/dashboard.grafana.app/v1/namespaces/default/dashboards
+    proxy_api: /api/datasources/proxy/uid/infralab-prometheus/api/v1
+    base_url: "http://127.0.0.1:{{ grafana_port }}"
+  block:
+    - name: 등록된 대시보드 UID 확인
+      ansible.builtin.uri:
+        url: "{{ base_url }}{{ dashboard_api }}/infralab-nodes"
+      register: grafana_dashboard
+      until: >-
+        (grafana_dashboard.json.metadata.name | default('')) ==
+        'infralab-nodes'
+      retries: 10
+      delay: 3
+
+    - name: Grafana 데이터소스 프록시로 호스트 메모리 조회
+      ansible.builtin.uri:
+        url: "{{ base_url }}{{ proxy_api }}/query?query={{ probe | urlencode }}"
+      vars:
+        probe: >-
+          node_memory_MemTotal_bytes{job="node_exporter",node="{{ item }}"}
+          and on(job,instance) (up{job="node_exporter"} == 1)
+      loop: "{{ groups['node_exporters'] | sort }}"
+      register: grafana_query
+      until: (grafana_query.json.data.result | default([]) | length) == 1
+      retries: 5
+      delay: 3

@@ -1,0 +1,36 @@
+---
+groups:
+  - name: infralab
+    interval: 15s
+    rules:
+      - alert: NodeExporterDown
+        expr: up{job="node_exporter"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            Node metrics scrape failed
+            on {{ $labels.node }}
+
+      - alert: BlackboxScrapeFailed
+        expr: up{job="blackbox_http"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            Blackbox scrape failed for {{ $labels.service }}
+            on {{ $labels.node }}
+
+      - alert: HttpProbeFailed
+        expr: >-
+          (probe_success{job="blackbox_http",service="linkding"} == 0)
+          and on(job, instance, node, service) (up{job="blackbox_http"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: >-
+            HTTP probe failed for {{ $labels.service }}
+            on {{ $labels.node }}

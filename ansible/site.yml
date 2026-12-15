@@ -1,0 +1,26 @@
+---
+- name: Ubuntu 호스트 한 대에 기본 환경 적용
+  hosts: all
+  gather_facts: false
+
+  pre_tasks:
+    - name: 대상이 한 대인지 확인
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: --limit으로 검토한 인벤토리 호스트 한 대를 지정하세요.
+
+    - name: 대상 시스템 정보 수집
+      ansible.builtin.setup:
+
+    - name: Ubuntu 버전과 호스트 이름, 기본 인터페이스의 MAC 및 IP 주소 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - ansible_facts.hostname == hostname
+          - ansible_facts.default_ipv4.macaddress | lower == wired_mac | lower
+          - ansible_facts.default_ipv4.address == ansible_host
+
+  roles:
+    - role: baseline
+      become: true

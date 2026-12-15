@@ -1,0 +1,17 @@
+---
+- name: Docker Engine과 Compose 설치 및 검증
+  hosts: docker_hosts
+  gather_facts: true
+
+  pre_tasks:
+    - name: 호스트 이름과 Ubuntu 버전, CPU 아키텍처 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - ansible_facts.architecture == 'x86_64'
+
+  roles:
+    - role: docker
+      become: true

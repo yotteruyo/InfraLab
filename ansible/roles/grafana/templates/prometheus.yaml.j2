@@ -1,0 +1,12 @@
+apiVersion: 1
+datasources:
+  - name: InfraLab Prometheus
+    uid: infralab-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: "{{ prometheus_scrape_interval }}"

@@ -1,0 +1,7 @@
+---
+# Linux amd64 버전과 배포자가 공개한 SHA-256을 함께 갱신한다.
+node_exporter_version: "1.13.1"
+node_exporter_sha256: >-
+  5c00c5234f1ee45900b25539a5a0ab82146a098c15c16a4ec3bc855b597a6477
+node_exporter_port: 9100
+node_exporter_deploy_dir: /srv/infralab/node_exporter

@@ -1,0 +1,177 @@
+---
+- name: Linkding 백업 검사 및 6650H 신규 볼륨 복원
+  hosts: build
+  gather_facts: false
+  become: false
+  vars:
+    # 5-2b에서 기록한 원본 기준값
+    backup_sha256: >-
+      0e8a9f0da26e5c610be183478a3202ba9055e207471e30f6de3d8554db95810a
+    backup_bytes: 338200
+    archive_path: "/srv/infralab/backups/linkding/{{ backup_sha256 }}.tar.age"
+    identity: >-
+      {{ lookup('ansible.builtin.env',
+      'HOME') }}/.config/infralab/linkding-backup/identity.agekey
+    probe_transfer: false
+    restore_mode: probe
+
+  tasks:
+    - name: 6650H 단독 실행 및 복원 승인 확인
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - restore_mode in ['probe', 'restore']
+          - >-
+            restore_mode != 'restore' or
+            (confirm_restore | default('')) == 'RESTORE_LINKDING'
+          - restore_mode != 'restore' or not (probe_transfer | bool)
+          - (probe_transfer | string | lower) in ['true', 'false']
+          - ansible_play_hosts_all == ['6650h']
+          - "'n150' in groups['management']"
+
+    - name: 복원 서버와 백업 서버의 실제 호스트명 확인
+      ansible.builtin.command: hostname -s
+      delegate_to: "{{ item.node }}"
+      loop:
+        - {node: 6650h, expected: infra-build-01}
+        - {node: n150, expected: infra-mgmt-01}
+      register: host_check
+      failed_when: host_check.rc != 0 or host_check.stdout != item.expected
+      changed_when: false
+
+    - name: N150 암호문의 권한과 원본 일치 여부 확인
+      delegate_to: n150
+      become: true
+      ansible.builtin.stat:
+        path: "{{ archive_path }}"
+        checksum_algorithm: sha256
+      register: stored
+      failed_when: >-
+        not stored.stat.exists or not stored.stat.isreg or
+        stored.stat.uid != 0 or stored.stat.mode != '0600' or
+        stored.stat.size != backup_bytes or
+        stored.stat.checksum != backup_sha256
+
+    - name: WSL에 이번 검사 전용 임시 디렉터리 생성
+      delegate_to: localhost
+      ansible.builtin.tempfile:
+        state: directory
+        path: /tmp
+        prefix: infralab-restore-
+      register: staging
+      failed_when: >-
+        staging.path is
+        not match('^/tmp/infralab-restore-[A-Za-z0-9_-]+$')
+
+    - name: 암호문 수신과 복호화 검사 및 승인된 볼륨 복원
+      block:
+        - name: N150에서 WSL로 암호문 가져오기
+          delegate_to: n150
+          become: true
+          ansible.builtin.fetch:
+            src: "{{ archive_path }}"
+            dest: "{{ staging.path }}/data.tar.age"
+            flat: true
+          # 연결이 끊겨도 다음 검사에서 실패 처리하고 always로 정리한다.
+          register: transfer
+          ignore_unreachable: true
+
+        - name: WSL 수신본을 백업 당시 크기 및 SHA-256과 대조
+          delegate_to: localhost
+          ansible.builtin.stat:
+            path: "{{ staging.path }}/data.tar.age"
+            checksum_algorithm: sha256
+          register: received
+          failed_when: >-
+            transfer is unreachable or not received.stat.exists or
+            not received.stat.isreg or received.stat.size != backup_bytes or
+            received.stat.checksum != backup_sha256
+
+        - name: 복원할 때만 6650H에서 일반 사용자 전용 수신 파일 예약
+          when: restore_mode == 'restore'
+          ansible.builtin.tempfile:
+            state: file
+            path: /dev/shm
+            prefix: infralab-linkding-
+          register: inbox
+          ignore_unreachable: true
+
+        - name: 수신 파일 예약 중 연결이 끊기면 전송 중단
+          when: restore_mode == 'restore'
+          ansible.builtin.assert:
+            that:
+              - inbox is reachable
+              - inbox.path is defined
+
+        - name: WSL에서 tar 검사 후 선택한 모드에 따라 6650H로 전송
+          delegate_to: localhost
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "{{ playbook_dir }}/../runbooks/check-linkding-archive.py"
+              - "{{ identity }}"
+              - "{{ staging.path }}/data.tar.age"
+              - "{{ 'transfer' if (probe_transfer | bool) else restore_mode }}"
+              - "{{ hostvars[inventory_hostname].ansible_host }}"
+              - "{{ inbox.path | default('') }}"
+          register: archive_check
+          changed_when: false
+
+        - name: 6650H에서 검증된 tar를 신규 Docker 볼륨에 복원
+          when: restore_mode == 'restore'
+          become: true
+          ansible.builtin.command:
+            argv:
+              - /bin/bash
+              - -s
+              - --
+              - "{{ inbox.path }}"
+              - "{{ confirm_restore | default('') }}"
+            stdin: >-
+              {{ lookup('ansible.builtin.file',
+              playbook_dir ~ '/../runbooks/restore-linkding-volume.sh') }}
+          changed_when: true
+          register: restored
+          ignore_unreachable: true
+
+        - name: 복원 중 연결이 끊기면 성공 판정 금지
+          when: restore_mode == 'restore'
+          ansible.builtin.assert:
+            that: restored is reachable
+
+      always:
+        - name: 6650H에서 이번 복원용 수신 파일만 정리
+          when: inbox.path is defined
+          ansible.builtin.command:
+            argv: [rm, -f, --, "{{ inbox.path }}"]
+          changed_when: true
+          register: removed
+          ignore_errors: true
+          ignore_unreachable: true
+
+        - name: 이번에 만든 WSL 임시 디렉터리 정리
+          delegate_to: localhost
+          ansible.builtin.file:
+            path: "{{ staging.path }}"
+            state: absent
+          register: local_cleanup
+          ignore_errors: true
+          ignore_unreachable: true
+
+        - name: 두 정리 결과를 모두 확인하고 실패 또는 연결 단절 보고
+          ansible.builtin.assert:
+            that:
+              - local_cleanup is reachable and local_cleanup is succeeded
+              - >-
+                inbox.path is not defined or
+                (removed is reachable and removed is succeeded)
+            fail_msg: 복원 임시 파일 정리 실패. 양쪽 잔류 파일을 확인하세요.
+
+    - name: 검사 및 볼륨 복원 결과 출력
+      ansible.builtin.debug:
+        msg:
+          result: RESTORE_CIPHERTEXT_OK
+          bytes: "{{ received.stat.size }}"
+          sha256: "{{ received.stat.checksum }}"
+          archive: "{{ archive_check.stdout_lines }}"
+          volume: "{{ restored.stdout_lines | default([]) }}"

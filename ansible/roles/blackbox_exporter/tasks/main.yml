@@ -1,0 +1,79 @@
+---
+- name: 기존 Prometheus 네트워크 확인
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ blackbox_network }}"]
+  check_mode: false
+  changed_when: false
+
+- name: Blackbox Exporter 배포 디렉터리 준비
+  ansible.builtin.file:
+    path: "{{ blackbox_deploy_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: 교체 전 HTTP 검사 모듈 검증
+  ansible.builtin.copy:
+    src: blackbox.yml
+    dest: "{{ blackbox_deploy_dir }}/blackbox.yml"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: >-
+      docker run --rm --network none --user 0:0
+      -v %s:/tmp/blackbox.yml:ro {{ blackbox_image }}
+      --config.file=/tmp/blackbox.yml --config.check
+
+- name: 실제 적용 시에만 배포 및 HTTP 응답 검증
+  when: not ansible_check_mode
+  block:
+    - name: 배포된 모듈 설정의 체크섬 수집
+      ansible.builtin.stat:
+        path: "{{ blackbox_deploy_dir }}/blackbox.yml"
+        checksum_algorithm: sha256
+      register: blackbox_config
+
+    - name: Compose 구성 검증 후 설치
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ blackbox_deploy_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: '0644'
+        validate: docker compose -p infralab-blackbox -f %s config --quiet
+
+    - name: Blackbox Exporter 서비스 적용
+      community.docker.docker_compose_v2:
+        project_src: "{{ blackbox_deploy_dir }}"
+        project_name: infralab-blackbox
+        state: present
+
+    - name: Nginx를 통한 Linkding 검사 성공 및 HTTP 200 확인
+      ansible.builtin.uri:
+        url: >-
+          http://127.0.0.1:{{ blackbox_port }}/probe?module=http_200&target={{
+          blackbox_target_url | urlencode }}
+        use_proxy: false
+        follow_redirects: none
+        return_content: true
+        timeout: 8
+        status_code: 200
+      become: false
+      register: blackbox_probe
+      vars:
+        probe_lines: "{{ (blackbox_probe.content | default('')).splitlines() }}"
+      until: >-
+        (blackbox_probe.status | default(0)) == 200 and
+        'probe_success 1' in probe_lines and
+        'probe_http_status_code 200' in probe_lines
+      retries: 5
+      delay: 2
+
+    - name: 검사 결과와 소요 시간 출력
+      ansible.builtin.debug:
+        msg: >-
+          {{ blackbox_probe.content.splitlines()
+             | select('match',
+                      '^probe_(success|http_status_code|duration_seconds) ')
+             | list }}

@@ -1,0 +1,48 @@
+---
+global:
+  scrape_interval: "{{ prometheus_scrape_interval }}"
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - api_version: v2
+      static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+{% if groups.get('node_exporters', []) %}
+  - job_name: node_exporter
+    static_configs:
+{% for node in groups['node_exporters'] | sort %}
+      - targets: ["{{ hostvars[node].ansible_host }}:{{ hostvars[node].node_exporter_port }}"]
+        labels:
+          node: "{{ node }}"
+{% endfor %}
+{% endif %}
+{% if 'blackbox_exporters' in group_names %}
+  - job_name: blackbox_http
+    metrics_path: /probe
+    params:
+      module: [http_200]
+    static_configs:
+      - targets: [{{ blackbox_target_url | to_json }}]
+        labels:
+          node: "{{ blackbox_target_host }}"
+          service: linkding
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      # Compose service name and container port, not the host loopback.
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+{% endif %}

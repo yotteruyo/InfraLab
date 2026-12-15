@@ -1,0 +1,39 @@
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location /linkding/ {
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        set $linkding_upstream linkding:9090;
+        proxy_pass http://$linkding_upstream;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Only the monitoring host may probe the application, even on the LAN.
+server {
+    listen 8081 default_server;
+    server_name _;
+
+    location = /linkding/health {
+        allow {{ hostvars['n150'].ansible_host }};
+        deny all;
+        limit_except GET { deny all; }
+
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        set $linkding_upstream linkding:9090;
+        # Pin the upstream URI and discard client credentials and query strings.
+        proxy_pass http://$linkding_upstream/linkding/health;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host 127.0.0.1:8080;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+    }
+
+    location / { return 404; }
+}

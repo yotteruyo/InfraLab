@@ -1,0 +1,16 @@
+---
+- name: 호스트 지표 수집기 배포
+  hosts: node_exporters
+  gather_facts: true
+  pre_tasks:
+    - name: 호스트 이름과 수신 주소, 운영체제, 아키텍처 및 수집 서버 확인
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.hostname == hostname
+          - ansible_host in ansible_facts.all_ipv4_addresses
+          - ansible_facts.system == 'Linux'
+          - ansible_facts.architecture == 'x86_64'
+          - groups.get('prometheus_servers', []) | length > 0
+  roles:
+    - role: node_exporter
+      become: true

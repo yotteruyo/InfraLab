@@ -1,0 +1,10 @@
+---
+extends: default
+rules:
+  document-start:
+    present: true
+    level: error
+  line-length:
+    max: 80
+  new-lines:
+    type: unix

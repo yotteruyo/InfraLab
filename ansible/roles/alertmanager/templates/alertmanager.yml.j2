@@ -1,0 +1,25 @@
+---
+route:
+  receiver: ntfy
+  group_by: [alertname, node, service]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 4h
+
+receivers:
+  - name: ntfy
+    webhook_configs:
+      - url: {{ (ntfy_url.rstrip('/') ~ '/') | to_json }}
+        send_resolved: true
+        timeout: 10s
+        http_config:
+          follow_redirects: false
+          basic_auth:
+            username: {{ ntfy_username | to_json }}
+            password_file: /etc/alertmanager/ntfy_password
+        payload:
+          topic: {{ ntfy_topic | to_json }}
+{% raw %}
+          title: 'InfraLab [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+          message: '{{ range .Alerts }}{{ .Labels.node }} | {{ .Annotations.summary }}{{ "\n" }}{{ end }}'
+{% endraw %}

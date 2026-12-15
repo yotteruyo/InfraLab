@@ -1,0 +1,16 @@
+---
+- name: 인증서와 파일 전송 도구 설치
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - rsync
+    state: present
+
+- name: 관리자(root) 소유의 운영 디렉터리 준비
+  ansible.builtin.file:
+    path: /srv/infralab
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'

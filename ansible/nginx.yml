@@ -1,0 +1,60 @@
+---
+- name: Nginx 배포 및 접근 제한 검증
+  hosts: n4020
+  gather_facts: false
+
+  vars:
+    # 위임된 태스크에서도 접속 대상은 N4020이다.
+    nginx_target_ip: "{{ hostvars[inventory_hostname].ansible_host }}"
+    nginx_probe_url: "http://{{ nginx_target_ip }}:8081"
+
+  roles:
+    - role: nginx
+      become: true
+
+  post_tasks:
+    - name: WSL에서 사용자 포트 8080에 직접 연결할 수 없는지 확인
+      ansible.builtin.wait_for:
+        host: "{{ nginx_target_ip }}"
+        port: 8080
+        state: stopped
+        connect_timeout: 2
+        timeout: 5
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+
+    - name: 상태 확인 포트의 접근 제한 검증
+      when: not ansible_check_mode
+      module_defaults:
+        ansible.builtin.uri:
+          follow_redirects: none
+          use_proxy: false
+          timeout: 5
+      block:
+        - name: WSL에서 보낸 상태 확인 요청이 거부되는지 확인
+          ansible.builtin.uri:
+            url: "{{ nginx_probe_url }}/linkding/health"
+            status_code: 403
+          delegate_to: localhost
+
+        - name: N150에서도 다른 경로와 상태 확인 경로의 POST가 차단되는지 확인
+          ansible.builtin.uri:
+            url: "{{ nginx_probe_url }}{{ item.path }}"
+            method: "{{ item.method }}"
+            status_code: "{{ item.status }}"
+          loop:
+            - {path: /, method: GET, status: 404}
+            - {path: /linkding/, method: GET, status: 404}
+            - {path: /linkding/health, method: POST, status: 403}
+          delegate_to: n150
+
+    # 새 호스트에서는 Linkding보다 Nginx를 먼저 배포할 수 있다.
+    - name: Linkding Compose 파일 존재 여부 확인
+      ansible.builtin.stat:
+        path: "{{ linkding_deploy_dir }}/compose.yaml"
+      register: linkding_compose
+
+    - name: Linkding이 배포된 경우 두 경로의 상태 응답 검증
+      ansible.builtin.include_tasks: roles/nginx/tasks/verify_health.yml
+      when: not ansible_check_mode and linkding_compose.stat.exists

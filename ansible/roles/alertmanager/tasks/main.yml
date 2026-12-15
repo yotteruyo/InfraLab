@@ -1,0 +1,82 @@
+---
+- name: 기존 Prometheus 네트워크 확인
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ alertmanager_network }}"]
+  changed_when: false
+  check_mode: false
+
+- name: Alertmanager 프로젝트 디렉터리 준비
+  ansible.builtin.file:
+    path: /srv/infralab/alertmanager
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: 관리자와 컨테이너 그룹으로 설정 접근 제한
+  ansible.builtin.file:
+    path: /srv/infralab/alertmanager/config
+    state: directory
+    owner: root
+    group: '65534'
+    mode: '0750'
+
+- name: 알림 비밀번호를 별도 파일로 설치
+  ansible.builtin.copy:
+    content: "{{ ntfy_password }}"
+    dest: /srv/infralab/alertmanager/config/ntfy_password
+    owner: root
+    group: '65534'
+    mode: '0640'
+  no_log: true
+  diff: false
+
+- name: 라우팅 설정을 amtool로 검증
+  ansible.builtin.template:
+    src: alertmanager.yml.j2
+    dest: /srv/infralab/alertmanager/config/alertmanager.yml
+    owner: root
+    group: '65534'
+    mode: '0640'
+    validate: >-
+      docker run --rm --network none --user 0:0 --entrypoint /bin/amtool
+      -v /srv/infralab/alertmanager/config:/etc/alertmanager:ro
+      -v %s:/tmp/candidate.yml:ro
+      {{ alertmanager_image }} check-config /tmp/candidate.yml
+  diff: false
+
+- name: 체크 모드가 아닐 때 Alertmanager 적용 및 검증
+  when: not ansible_check_mode
+  block:
+    - name: 라우팅 설정의 체크섬 수집
+      ansible.builtin.stat:
+        path: /srv/infralab/alertmanager/config/alertmanager.yml
+        checksum_algorithm: sha256
+      register: alertmanager_config
+
+    - name: Alertmanager Compose 구성 검증 후 설치
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: /srv/infralab/alertmanager/compose.yaml
+        owner: root
+        group: root
+        mode: '0600'
+        validate: docker compose -p infralab-alertmanager -f %s config --quiet
+
+    - name: Alertmanager 서비스 적용
+      community.docker.docker_compose_v2:
+        project_src: /srv/infralab/alertmanager
+        project_name: infralab-alertmanager
+        state: present
+
+    - name: 로컬 준비 상태 응답 확인
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ alertmanager_port }}/-/ready"
+        use_proxy: false
+        follow_redirects: none
+        timeout: 5
+      become: false
+      register: alertmanager_ready
+      until: (alertmanager_ready.status | default(0)) == 200
+      retries: 15
+      delay: 2

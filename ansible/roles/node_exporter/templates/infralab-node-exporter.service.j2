@@ -1,0 +1,19 @@
+[Unit]
+Description=InfraLab Node Exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=infralab_exporter
+ExecStart={{ node_exporter_deploy_dir }}/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter --web.listen-address={{ ansible_host }}:{{ node_exporter_port }}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+# Limit this unit to the collectors in inventory. Requires cgroup BPF support.
+IPAddressDeny=any
+{% for server in groups['prometheus_servers'] | sort %}
+IPAddressAllow={{ hostvars[server].ansible_host }}/32
+{% endfor %}
+
+[Install]
+WantedBy=multi-user.target

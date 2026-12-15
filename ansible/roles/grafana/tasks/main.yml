@@ -1,0 +1,75 @@
+---
+- name: 기존 Prometheus 네트워크 조회
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ grafana_prometheus_network }}"]
+  changed_when: false
+  check_mode: false
+
+- name: 배포 및 프로비저닝 디렉터리 준비
+  ansible.builtin.file:
+    path: "/srv/infralab/grafana/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ '0700' if item == 'private' else '0755' }}"
+  loop: ['.', private, datasources, providers, dashboards]
+
+# private 디렉터리는 관리자만 접근하고 컨테이너에는 파일만 연결한다.
+- name: 관리 대상에서 초기 관리자 비밀번호를 한 번만 생성
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import os, secrets
+        path = '/srv/infralab/grafana/private/admin_password'
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(secrets.token_hex(24))
+            f.flush()
+            os.fchmod(f.fileno(), 0o444)
+    creates: /srv/infralab/grafana/private/admin_password
+  no_log: true
+
+- name: Prometheus 데이터소스 설정
+  ansible.builtin.template:
+    src: prometheus.yaml.j2
+    dest: /srv/infralab/grafana/datasources/prometheus.yaml
+    mode: '0644'
+  register: grafana_source
+
+- name: 대시보드 파일 검색 설정
+  ansible.builtin.copy:
+    src: provider.yaml
+    dest: /srv/infralab/grafana/providers/infralab.yaml
+    mode: '0644'
+  register: grafana_provider
+
+- name: 호스트 대시보드 게시
+  ansible.builtin.copy:
+    src: node-overview.json
+    dest: /srv/infralab/grafana/dashboards/node-overview.json
+    mode: '0644'
+    validate: /usr/bin/python3 -m json.tool %s
+
+# 대시보드 JSON은 주기적으로 읽으므로 시작 시 필요한 설정만 해시에 넣는다.
+- name: Grafana Compose 구성 검증 후 설치
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: /srv/infralab/grafana/compose.yaml
+    mode: '0644'
+    validate: docker compose -p infralab-grafana -f %s config --quiet
+  vars:
+    provisioning_digest: >-
+      {{ (grafana_source.checksum ~ grafana_provider.checksum)
+         | hash('sha256') }}
+
+- name: Prometheus와 별도로 Grafana 적용
+  community.docker.docker_compose_v2:
+    project_src: /srv/infralab/grafana
+    project_name: infralab-grafana
+    state: present
+
+- name: 배포 후 Grafana 검증
+  ansible.builtin.include_tasks: verify.yml
+  when: not ansible_check_mode

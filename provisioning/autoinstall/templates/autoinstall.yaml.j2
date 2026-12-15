@@ -1,0 +1,33 @@
+autoinstall:
+  version: 1
+  storage:
+    layout:
+      name: lvm
+      match:
+        ssd: true
+        size: largest
+  source:
+    id: ubuntu-server
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Asia/Seoul
+  network:
+    version: 2
+    ethernets:
+      wired:
+        match:
+          macaddress: {{ wired_mac | lower | tojson }}
+        dhcp4: true
+        dhcp-identifier: mac
+  identity:
+    hostname: {{ hostname | tojson }}
+    username: {{ username | tojson }}
+    password: {{ password_hash | tojson }}
+  ssh:
+    install-server: true
+    authorized-keys:
+      - {{ public_key | tojson }}
+    allow-pw: false
+  packages: [python3]
+  shutdown: poweroff
